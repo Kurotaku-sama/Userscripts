@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            ChatGPT Bulk & Quick Delete
 // @namespace       https://kurotaku.de
-// @version         1.0.3
+// @version         1.0.4
 // @description     Easily delete multiple chats in bulk or quickly remove individual chats with Shift + Hover. You can also export a single chat as a TXT file.
 // @author          Kurotaku
 // @license         CC BY-NC-SA 4.0
@@ -39,6 +39,8 @@ const chat_link_selector = 'a[href*="/c/"]';
 const chat_row_selector  = 'div[role="group"][data-sidebar-cycle-item]';
 // List item that wraps a whole row inside the sidebar list
 const chat_item_selector = 'div[role="listitem"]';
+// Absolutely positioned container on the right side of a row that holds the pin and the "more" button; its class name is hashed, so only the prefix is matched
+const chat_action_slot_selector = '[class*="actionSlot-"]';
 // Navigation entry list (e.g. Plugins, Codex, Discover) used as anchor for the bulk delete controls
 const nav_list_selector  = 'div[data-appearance="plain"]';
 // Pause in seconds after a failed delete request in a bulk run, to avoid hammering the API while it is erroring
@@ -112,6 +114,14 @@ function get_chat_item(chat) {
     return chat.closest(chat_item_selector) || get_chat_row(chat) || chat;
 }
 
+// Returns the container of the hover buttons of a row. The pin button is a direct child of that container,
+// so the parent of the first native button serves as fallback if the hashed class name changes.
+function get_action_slot(row) {
+    return row.querySelector(chat_action_slot_selector)
+        || row.querySelector('button:not(.quick-delete-btn)')?.parentElement
+        || null;
+}
+
 // ==========================================================
 // Quick Delete Logic
 // ==========================================================
@@ -150,6 +160,10 @@ function ensure_trash_button(row) {
     if (row.querySelector('.quick-delete-btn')) return;
     if (!row.querySelector(chat_link_selector)) return;
 
+    // Without the action slot the button would end up below the row, so it is only added once the slot exists
+    const action_slot = get_action_slot(row);
+    if (!action_slot) return;
+
     const html = `
         <button type="button" class="quick-delete-btn" aria-label="Delete chat">
             <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" xmlns="http://www.w3.org/2000/svg" class="icon" aria-hidden="true">
@@ -157,9 +171,7 @@ function ensure_trash_button(row) {
             </svg>
         </button>`;
 
-    // The hover button area is the first child of the wrapper; it fades in on hover. Fall back to the row itself.
-    const button_area = row.querySelector('[data-hover-card-open-immediately] > div') || row;
-    button_area.insertAdjacentHTML('beforeend', html);
+    action_slot.insertAdjacentHTML('beforeend', html);
 }
 
 async function handle_trash_click(e) {
@@ -714,7 +726,8 @@ GM_addStyle(`
         pointer-events: auto;
     }
 
-    body.quick-delete-active ${chat_row_selector}:hover [data-hover-card-open-immediately] button:not(.quick-delete-btn) {
+    /* The only buttons inside a row are the native hover buttons and the trash button */
+    body.quick-delete-active ${chat_row_selector}:hover button:not(.quick-delete-btn) {
         display: none !important;
     }
 
