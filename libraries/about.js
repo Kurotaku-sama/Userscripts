@@ -8,7 +8,7 @@
             close: "Close",
         },
         de: {
-            check_out: "Schau dir meine anderen Userscripts an und lass gerne einen Star da, wenn dir meine Arbeit gefällt:",
+            check_out: "Schau dir meine anderen Userscripts an und lass gerne einen Stern da, wenn dir meine Arbeit gefällt:",
             found_bug: "Bug gefunden? Melde dich bei mir auf Discord:",
             support: "Wenn dir meine Arbeit gefällt, unterstütze mich gerne:",
             close: "Schließen",
