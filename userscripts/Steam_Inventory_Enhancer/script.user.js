@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            Steam Inventory Enhancer
 // @namespace       https://kurotaku.de
-// @version         1.2.2
+// @version         1.2.3
 // @description     Adds mass stacking/unstacking tools, a customizable sidebar with favorites, advanced inventory filtering/sorting, and ASF IPC integration for seamless 2FA confirmations.
 // @description:de  Fügt Tools zum Massen-Stapeln/Entstapeln, eine anpassbare Seitenleiste mit Favoriten, erweiterte Filter- und Sortierfunktionen für Inventare sowie eine ASF-IPC-Integration für 2FA-Bestätigungen hinzu.
 // @author          Kurotaku
@@ -179,6 +179,12 @@ async function init_gm_config() {
                 'Ensure your IPC is secured with a password and you use SSL.<br>' +
                 'The author is not responsible for accidental confirmations or account issues.<br>' +
                 'Use at your own risk!</small>',
+            },
+            asf_protocol: {
+                label: 'Protocol<br><small>HTTPS requires SSL to be configured in the ASF IPC settings</small>',
+                type: 'select',
+                options: ['http', 'https'],
+                default: 'http',
             },
             asf_ip: {
                 label: 'IP/Hostname',
@@ -468,15 +474,25 @@ class Stacker {
             else
                 Swal.close();
         } catch (err) {
-            if (!this.is_cancelled)
+            if (this.is_cancelled)
+                Swal.close();
+            // Without a valid access token Steam answers with an HTML page instead of JSON, which ends in a SyntaxError
+            // Steam no longer embeds the token in the community pages, so this case gets an explanation instead of the raw parser message
+            else if (err instanceof SyntaxError)
+                Swal.fire({
+                    title: "Currently broken",
+                    html: `Steam recently changed how the access token required for (un)stacking is provided.<br>
+                        (Un)stacking is therefore not working at the moment.`,
+                    icon: "warning",
+                    theme: "dark"
+                });
+            else
                 Swal.fire({
                     title: "Error",
                     text: err.message || err,
                     icon: "error",
                     theme: "dark"
                 });
-            else
-                Swal.close();
         }
     }
 
@@ -847,12 +863,16 @@ class Favorites {
             const app_id = tab.getAttribute("href")?.replace('#', '');
             if(!app_id) return;
 
-            const star = document.createElement("div");
-            star.className = `sie_fav_star ${fav_ids.includes(app_id) ? 'active' : ''}`;
-            star.innerHTML = `
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="currentColor">
-                    <path d="M7 0L4.88269 4.68067L0 5.348L3.5688 8.918L2.67216 14L7 11.536L11.3278 14L10.4268 8.918L14 5.348L9.11731 4.68067L7 0Z"></path>
-                </svg>`;
+            const html = `
+                <div class="sie_fav_star ${fav_ids.includes(app_id) ? 'active' : ''}">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="currentColor">
+                        <path d="M7 0L4.88269 4.68067L0 5.348L3.5688 8.918L2.67216 14L7 11.536L11.3278 14L10.4268 8.918L14 5.348L9.11731 4.68067L7 0Z"></path>
+                    </svg>
+                </div>`;
+            tab.insertAdjacentHTML('beforeend', html);
+
+            // Only direct children are matched, so the reference always points to the star that was just inserted
+            const star = tab.querySelector(":scope > .sie_fav_star");
 
             // Prevent the tab click from triggering when clicking the star itself
             star.onclick = e => {
@@ -860,8 +880,6 @@ class Favorites {
                 e.stopPropagation();
                 this.toggle_favorite(app_id, star);
             };
-
-            tab.appendChild(star);
         });
 
         this.update_favorites_list();
@@ -1193,7 +1211,9 @@ class Filter {
     static apply_filters() {
         const query = document.getElementById("sie_filter_search").value.toLowerCase();
         const min = parseInt(document.getElementById("sie_filter_min").value) || 0;
-        const max = parseInt(document.getElementById("sie_filter_max").value) || Infinity;
+        // An explicit maximum of 0 is valid, only an empty field means no upper limit
+        const max_value = parseInt(document.getElementById("sie_filter_max").value);
+        const max = Number.isNaN(max_value) ? Infinity : max_value;
 
         // Retrieve config setting for appid search
         const search_by_appid = GM_config.get("filter_search_by_appid");
@@ -1376,6 +1396,9 @@ class Itemcounter {
 
     // Chain that loads the inventories of a search one after the other
     static inventory_queue = Promise.resolve();
+
+    // Pause between the requests of the individual contexts of one inventory
+    static context_delay_ms = 400;
 
     static async init() {
         // Apply the visual styles and perform an initial cleanup of the persistent storage
@@ -1686,19 +1709,31 @@ class Itemcounter {
         return { status, entries: items.map(item => this.to_entry((data.rgDescriptions || {})[`${item.classid}_${item.instanceid}`], item.amount)) };
     }
 
+    static async fetch_contexts_sequential(contexts, fetch_context) {
+        // The contexts are requested one after the other with a short pause, because parallel requests quickly trigger Steam's rate limit (429)
+        const results = [];
+        for (const [index, ctx] of contexts.entries()) {
+            if (index > 0)
+                await sleep(this.context_delay_ms);
+            results.push(await fetch_context(ctx));
+        }
+        return results;
+    }
+
     static async fetch_all_contexts(app_id, profile_path, language) {
-        const contexts = (GM_config.get('owned_count_contexts') || '1, 2, 6').split(',').map(s => s.trim());
+        // Empty entries (e.g. from a trailing comma in the setting) are skipped
+        const contexts = (GM_config.get('owned_count_contexts') || '1, 2, 6').split(',').map(s => s.trim()).filter(Boolean);
         const steam_id = this.get_steam_id64();
         let results = [];
 
         // The endpoint of the Steam web client is used first, the older profile endpoint is the fallback if it delivers nothing usable
         if (steam_id)
-            results = await Promise.all(contexts.map(ctx => this.fetch_context_new(steam_id, app_id, ctx, language)));
+            results = await this.fetch_contexts_sequential(contexts, ctx => this.fetch_context_new(steam_id, app_id, ctx, language));
 
         if (!results.some(result => result.entries)) {
             if (steam_id)
                 console.warn(`[SIE] The inventory endpoint of the web client failed for app ${app_id}, using the profile endpoint instead.`);
-            results = await Promise.all(contexts.map(ctx => this.fetch_context_old(profile_path, app_id, ctx, language)));
+            results = await this.fetch_contexts_sequential(contexts, ctx => this.fetch_context_old(profile_path, app_id, ctx, language));
         }
 
         return results;
@@ -2110,7 +2145,9 @@ class ASF {
         const ip = GM_config.get("asf_ip");
         const port = GM_config.get("asf_port");
         const password = GM_config.get("asf_password");
-        const url = `http://${ip}:${port}/Api/Command`;
+        // Only the two known schemes are accepted, anything else falls back to plain HTTP
+        const protocol = GM_config.get("asf_protocol") === "https" ? "https" : "http";
+        const url = `${protocol}://${ip}:${port}/Api/Command`;
 
         // Show a loading overlay while waiting for the network request
         Swal.fire({
@@ -2178,7 +2215,7 @@ class ASF {
                     title: "Error: ASF is not reachable",
                     html: `Make sure:<br>
                     - IPC is enabled<br>
-                    - Check if IP/Hostname and port are correct<br>
+                    - Check if protocol, IP/Hostname and port are correct<br>
                     - ASF is accessible from this machine`,
                     icon: "error",
                     theme: "dark"
